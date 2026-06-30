@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   ClipboardList,
@@ -30,6 +30,15 @@ type RecipeResult = {
   ingredients: string[];
 };
 
+type FirestoreCollectionItem = {
+  title?: string;
+  status?: string;
+  ingredients?: unknown;
+  recipes?: unknown;
+  id: string;
+  firestoreId?: string;
+};
+
 type SavedCollection = {
   id: number;
   title: string;
@@ -40,10 +49,20 @@ type SavedCollection = {
 };
 
 const initialPantryItems: PantryItem[] = [];
+const PANTRY_STORAGE_KEY = "masak-apa-pantry";
 
 export default function Home() {
   const { user } = useAuth();
-  const [pantryItems, setPantryItems] = useState<PantryItem[]>(initialPantryItems);
+  const [pantryItems, setPantryItems] = useState<PantryItem[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(PANTRY_STORAGE_KEY);
+      if (!saved) return initialPantryItems;
+      const parsed = JSON.parse(saved) as PantryItem[];
+      return Array.isArray(parsed) ? parsed : initialPantryItems;
+    } catch {
+      return initialPantryItems;
+    }
+  });
   const [sheetSelection, setSheetSelection] = useState<string[]>([]);
   const [results, setResults] = useState<RecipeResult[]>([]);
   const [collection, setCollection] = useState<SavedCollection[]>([]);
@@ -59,6 +78,66 @@ export default function Home() {
   const [draftName, setDraftName] = useState("");
   const [draftCategory, setDraftCategory] = useState("Produce");
   const [showControls, setShowControls] = useState(false);
+  const [dietType, setDietType] = useState("Any");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [collectionsLoading, setCollectionsLoading] = useState(false);
+
+  const gridColsMap = {
+    1: "md:grid-cols-1",
+    2: "md:grid-cols-2",
+    3: "md:grid-cols-3"
+  };
+
+  const syncCollectionIds = (items: SavedCollection[]) =>
+    items.map((item, index) => ({ ...item, id: index + 1 }));
+
+  const loadFirestoreCollections = useCallback(async (uid: string) => {
+    setCollectionsLoading(true);
+
+    try {
+      const res = await fetch(`/api/collection?userId=${encodeURIComponent(uid)}`);
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to load collections");
+      }
+
+      const savedCollections = Array.isArray(data.collections) ? data.collections : [];
+      setCollection(
+        syncCollectionIds(
+          savedCollections.map((item: FirestoreCollectionItem) => ({
+            title: item.title || "Untitled",
+            status: item.status || "Saved",
+            ingredients: Array.isArray(item.ingredients) ? item.ingredients : [],
+            recipes: Array.isArray(item.recipes) ? item.recipes : [],
+            firestoreId: item.firestoreId || item.id,
+          }))
+        )
+      );
+    } catch (error) {
+      console.error("Load collections failed", error);
+    } finally {
+      setCollectionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem(PANTRY_STORAGE_KEY, JSON.stringify(pantryItems));
+  }, [pantryItems]);
+
+  useEffect(() => {
+    if (!user) {
+      queueMicrotask(() => {
+        setCollection([]);
+        setSelectedCollectionId(null);
+      });
+      return;
+    }
+
+    queueMicrotask(() => {
+      loadFirestoreCollections(user.uid);
+    });
+  }, [user, loadFirestoreCollections]);
 
   const selectedIngredients = useMemo(
     () => pantryItems.filter((item) => sheetSelection.includes(item.id)),
@@ -76,6 +155,8 @@ export default function Home() {
   const selectedResults = selectedResultIndexes
     .map((index) => activeResults[index])
     .filter(Boolean) as RecipeResult[];
+
+  const isSavedCollectionView = Boolean(selectedCollection?.firestoreId);
 
   const handleToggleIngredient = (id: string) => {
     setSheetSelection((current) =>
@@ -131,6 +212,7 @@ export default function Home() {
 
   const handleGenerate = async () => {
     setIsGenerating(true);
+    setErrorMessage(null);
     try {
       const ingredientNames = selectedIngredients.map((item) => item.name);
       if (ingredientNames.length === 0) {
@@ -142,22 +224,28 @@ export default function Home() {
       const res = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ingredients: ingredientNames, userId: user?.uid ?? null }),
+        body: JSON.stringify({
+          ingredients: ingredientNames,
+          userId: user?.uid ?? null,
+          dietType,
+        }),
       });
 
       const data = await res.json();
       if (!res.ok) {
         console.error("Generate failed", data);
+        const message = typeof data.error === "string" ? data.error : "Terjadi kesalahan saat memuat resep.";
         setResults([
           {
             title: "Gagal menghasilkan resep",
-            summary: typeof data.error === "string" ? data.error : "Terjadi kesalahan saat memuat resep.",
+            summary: message,
             steps: [],
             tags: [],
             estimated_time: "",
             ingredients: [],
           },
         ]);
+        setErrorMessage(message);
         setIsGenerating(false);
         return;
       }
@@ -183,11 +271,13 @@ export default function Home() {
       setSelectedResultIndexes([]);
       setSelectedCollectionId(null);
     } catch (e) {
-      console.error(e);
+      const message = String(e);
+      console.error(message);
+      setErrorMessage(message);
       setResults([
         {
           title: "Gagal menghasilkan resep",
-          summary: String(e),
+          summary: message,
           steps: [],
           tags: [],
           estimated_time: "",
@@ -250,17 +340,19 @@ export default function Home() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save");
 
-      setCollection((current) => [
-        {
-          id: nextId,
-          title,
-          status: "Saved",
-          ingredients: payload.ingredients,
-          recipes: recipesToSave,
-          firestoreId: data.id, // ID returned from the server
-        },
-        ...current,
-      ]);
+      setCollection((current) =>
+        syncCollectionIds([
+          {
+            id: nextId,
+            title,
+            status: "Saved",
+            ingredients: payload.ingredients,
+            recipes: recipesToSave,
+            firestoreId: data.id,
+          },
+          ...current,
+        ])
+      );
       setSelectedResultIndexes([]);
       setShowSaveModal(false);
       setCollectionName("");
@@ -271,10 +363,76 @@ export default function Home() {
     }
   };
 
+  const handleDeleteCollection = async (firestoreId?: string, id?: number) => {
+    if (!window.confirm("Delete this collection?")) {
+      return;
+    }
+
+    if (!firestoreId) {
+      setCollection((current) => syncCollectionIds(current.filter((item) => item.id !== id)));
+      if (selectedCollectionId === id) {
+        setSelectedCollectionId(null);
+      }
+      return;
+    }
+
+    try {
+      const response = await fetch(`/api/collection?id=${encodeURIComponent(firestoreId)}`, {
+        method: "DELETE",
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to delete collection");
+      }
+
+      setCollection((current) =>
+        syncCollectionIds(current.filter((item) => item.firestoreId !== firestoreId))
+      );
+
+      if (selectedCollection?.firestoreId === firestoreId) {
+        setSelectedCollectionId(null);
+      }
+    } catch (error) {
+      console.error("Failed to delete collection", error);
+    }
+  };
+
+  const handleRemoveRecipeFromCollection = async (indexToRemove: number) => {
+    if (!selectedCollection?.firestoreId) return;
+
+    const updatedRecipes = selectedCollection.recipes.filter((_, index) => index !== indexToRemove);
+
+    try {
+      const res = await fetch("/api/collection", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: selectedCollection.firestoreId, recipes: updatedRecipes }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) throw new Error(data.error || "Failed to update collection");
+
+      setCollection((current) =>
+        syncCollectionIds(
+          current.map((item) =>
+            item.firestoreId === selectedCollection.firestoreId
+              ? { ...item, recipes: updatedRecipes }
+              : item
+          )
+        )
+      );
+    } catch (error) {
+      console.error("Failed to update collection", error);
+    }
+  };
+
   const handleSelectCollection = (id: number) => {
     setSelectedCollectionId((current) => (current === id ? null : id));
     setSelectedResultIndexes([]);
   };
+
+  const totalItems = activeResults.length as 1 | 2 | 3;
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-7xl flex-col gap-8 px-6 py-8">
@@ -292,23 +450,50 @@ export default function Home() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <Button size="sm" variant="secondary" onClick={handleGenerate} disabled={isGenerating}>
-              <Sparkles className="size-4" />
-              Cari Ide
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={openSaveCollectionModal}
-              disabled={results.length === 0}
-            >
-              <ClipboardList className="size-4" />
-              Simpan
-            </Button>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-3">
+            <div className="flex min-w-[12rem] flex-col gap-2 rounded-3xl border border-border/70 bg-muted/80 px-4 py-3 text-sm text-muted-foreground">
+              <label htmlFor="dietType" className="font-medium text-foreground">
+                Diet type
+              </label>
+              <select
+                id="dietType"
+                value={dietType}
+                onChange={(e) => setDietType(e.target.value)}
+                className="w-full rounded-2xl border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary"
+              >
+                <option>Any</option>
+                <option>Vegetarian</option>
+                <option>Vegan</option>
+                <option>Low-carb</option>
+                <option>High-protein</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Button size="sm" variant="secondary" onClick={handleGenerate} disabled={isGenerating}>
+                <Sparkles className="size-4" />
+                Cari Ide
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={openSaveCollectionModal}
+                disabled={results.length === 0}
+              >
+                <ClipboardList className="size-4" />
+                Simpan
+              </Button>
+            </div>
           </div>
         </div>
       </section>
+
+      {errorMessage ? (
+        <div className="rounded-[2rem] border border-destructive/60 bg-destructive/10 p-6 text-sm text-destructive shadow-sm shadow-slate-900/5">
+          <p className="font-semibold">Error</p>
+          <p>{errorMessage}</p>
+        </div>
+      ) : null}
 
       <section className="grid gap-6 xl:grid-cols-[1.25fr_0.95fr]">
         <div className="space-y-6 rounded-[2rem] border border-border/70 bg-background/80 p-6 shadow-sm shadow-slate-900/5">
@@ -466,7 +651,9 @@ export default function Home() {
           <div className="flex items-center justify-between gap-4">
             <div>
               <h2 className="text-lg font-semibold text-foreground">Collection preview</h2>
-              <p className="text-sm text-muted-foreground">Recent saved result sets and dashboard snippets.</p>
+              <p className="text-sm text-muted-foreground">
+                {collectionsLoading ? "Loading collections..." : "Recent saved result sets and dashboard snippets."}
+              </p>
             </div>
             <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.25em] text-primary">
               Live
@@ -479,6 +666,7 @@ export default function Home() {
                 <tr>
                   <th className="px-4 py-3 text-xs uppercase tracking-[0.2em] text-muted-foreground">Name</th>
                   <th className="px-4 py-3 text-xs uppercase tracking-[0.2em] text-muted-foreground">Status</th>
+                  <th className="px-4 py-3 text-xs uppercase tracking-[0.2em] text-muted-foreground">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/50">
@@ -494,6 +682,18 @@ export default function Home() {
                     >
                       <td className="px-4 py-4 text-sm text-foreground">{item.title}</td>
                       <td className="px-4 py-4 text-sm font-medium text-foreground">{item.status}</td>
+                      <td className="px-4 py-4 text-sm text-foreground">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            handleDeleteCollection(item.firestoreId, item.id);
+                          }}
+                          className="rounded-full border border-destructive/40 bg-destructive/10 px-3 py-1 text-xs font-semibold text-destructive transition hover:bg-destructive/20"
+                        >
+                          Delete
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
@@ -509,7 +709,7 @@ export default function Home() {
           <span>{results.length > 0 ? `${results.length} total generated recipe(s)` : "No generated recipes yet."}</span>
         </div>
 
-        <div className={`grid gap-4 ${activeResults.length > 1 ? "md:grid-cols-3" : "md:grid-cols-1"}`}>
+        <div className={`grid gap-4 ${gridColsMap[totalItems] || "md:grid-cols-1"}`}>
           {activeResults.length > 0 ? (
             activeResults.map((result, index) => {
               const isSelected = selectedResultIndexes.includes(index);
@@ -565,6 +765,18 @@ export default function Home() {
                       <span className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
                         Estimated time: {result.estimated_time}
                       </span>
+                    ) : null}
+                    {isSavedCollectionView ? (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handleRemoveRecipeFromCollection(index);
+                        }}
+                        className="rounded-full border border-destructive/40 bg-destructive/10 px-3 py-1 text-xs font-semibold text-destructive transition hover:bg-destructive/20"
+                      >
+                        Remove
+                      </button>
                     ) : null}
                   </div>
                 </article>

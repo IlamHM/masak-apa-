@@ -33,15 +33,20 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Missing Anthropic API Key Configuration" }, { status: 500 });
     }
 
-    const { ingredients = [], userId = null } = await req.json();
+    const { ingredients = [], userId = null, dietType = "Any" } = await req.json();
 
     if (!Array.isArray(ingredients)) {
       return NextResponse.json({ error: "ingredients must be an array" }, { status: 400 });
     }
 
+    const dietInstruction =
+      typeof dietType === "string" && dietType && dietType !== "Any"
+        ? ` Sertakan preferensi diet: ${dietType}.`
+        : "";
+
     const prompt = `Buatkan 3 resep masakan singkat dalam format JSON. Masukkan masakan yang dihasilkan berdasarkan bahan-bahan berikut: ${JSON.stringify(
       ingredients
-    )}. Untuk setiap resep, sertakan field: \"name\" (nama resep), \"ingredients\" (array nama bahan yang dibutuhkan), \"steps\" (array langkah singkat dalam 3-6 poin), dan \"estimated_time\" (perkiraan waktu masak, misal \"30 menit\"). Gunakan bahasa Indonesia sepenuhnya. Keluaran harus berupa JSON murni - sebuah array yang berisi tepat 3 objek resep.`;
+    )}.${dietInstruction} Untuk setiap resep, sertakan field: \"name\" (nama resep), \"ingredients\" (array nama bahan yang dibutuhkan), \"steps\" (array langkah singkat dalam 3-6 poin), dan \"estimated_time\" (perkiraan waktu masak, misal \"30 menit\"). Gunakan bahasa Indonesia sepenuhnya. Keluaran harus berupa JSON murni - sebuah array yang berisi tepat 3 objek resep.`;
 
     const resp = await anthropic.messages.create({
       model: MODEL,
