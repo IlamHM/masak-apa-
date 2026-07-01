@@ -96,3 +96,6 @@ Buka http://localhost:3000 di browser Anda.
 ## D. Apa yang akan kamu perbaiki kalau punya waktu lebih.
 - perbaikan pada styling yang dirasa sangat kurang secara pemilihan warna dan beberapa tata letak.
 - Merapihkan Project directory karena untuk saat ini fungsi core masih dalam 1 file 
+
+## Screenshot App
+![Masak apa?](https://github.com/IlamHM/masak-apa-/tree/development/public/app.png)
