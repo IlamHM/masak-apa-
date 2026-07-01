@@ -98,4 +98,4 @@ Buka http://localhost:3000 di browser Anda.
 - Merapihkan Project directory karena untuk saat ini fungsi core masih dalam 1 file 
 
 ## Screenshot App
-![Masak apa?](https://github.com/IlamHM/masak-apa-/tree/development/public/app.png)
+![Masak apa?](https://github.com/IlamHM/masak-apa-/blob/main/public/app.png)
